@@ -1,0 +1,49 @@
+name: Deploy and rollback
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate configuration
+        run: |
+          bash -n scripts/deploy.sh
+          bash -n scripts/smoke.sh
+          docker compose config --quiet
+          python3 -m py_compile app.py
+      - name: Deploy a healthy image
+        run: |
+          docker build --build-arg APP_VERSION=v1 -t deploy-rollback-lab:v1 .
+          bash scripts/deploy.sh deploy-rollback-lab:v1
+          bash scripts/smoke.sh v1
+      - name: Reject an unready image and verify recovery
+        run: |
+          docker build --build-arg APP_VERSION=bad --build-arg APP_READY=0 -t deploy-rollback-lab:bad .
+          if bash scripts/deploy.sh deploy-rollback-lab:bad; then
+            echo 'The unready image was unexpectedly accepted.' >&2
+            exit 1
+          fi
+          bash scripts/smoke.sh v1
+      - name: Ship the corrected image
+        run: |
+          docker build --build-arg APP_VERSION=v2 -t deploy-rollback-lab:v2 .
+          bash scripts/deploy.sh deploy-rollback-lab:v2
+          bash scripts/smoke.sh v2
+      - name: Collect diagnostics
+        if: failure()
+        run: docker compose ps --all && docker compose logs --no-color
+      - name: Clean up
+        if: always()
+        run: docker compose down --remove-orphans
