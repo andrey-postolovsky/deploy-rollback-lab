@@ -45,6 +45,10 @@ The deploy script returns exit code 1 for the failed rollout, even when rollback
 | `/version` | Reports the running image version |
 | `/metrics` | Exposes a Prometheus readiness gauge labeled by release version |
 
+## Measure recovery time
+
+The drill prints recovery time from the start of the unready deployment to the point when the previous release passes its smoke checks. GitHub Actions also records it in the run summary. The measurement includes failure detection, container replacement, and smoke checks; it is not user-visible downtime or a production recovery objective. Compare runs on the same runner or host when tuning the rollout.
+
 ## Watch the rollout in Grafana
 
 Open the [Grafana dashboard](http://127.0.0.1:3000/d/deploy-rollback-lab) and look at **Readiness by release**. You should see `v1` ready, `bad` unready, `v1` ready again, then `v2` ready. **Application reachability** shows whether Prometheus can scrape the app. Expect brief gaps while Compose replaces the container. You can also check the [Prometheus target page](http://127.0.0.1:9090/targets).
