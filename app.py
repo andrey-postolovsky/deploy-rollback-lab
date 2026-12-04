@@ -3,21 +3,37 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+def is_ready():
+    return os.getenv("APP_READY", "1") == "1"
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/metrics":
+            version = os.getenv("APP_VERSION", "dev")
+            label = version.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+            body = (
+                "# HELP deploy_rollback_lab_ready Readiness of the running release.\n"
+                "# TYPE deploy_rollback_lab_ready gauge\n"
+                f'deploy_rollback_lab_ready{{version="{label}"}} {int(is_ready())}\n'
+            ).encode()
+            self.respond(200, "text/plain; version=0.0.4; charset=utf-8", body)
+            return
         if self.path == "/healthz":
             status, response = 200, {"status": "alive"}
         elif self.path == "/readyz":
-            ready = os.getenv("APP_READY", "1") == "1"
+            ready = is_ready()
             status, response = (200 if ready else 503), {"ready": ready}
         elif self.path == "/version":
             status, response = 200, {"version": os.getenv("APP_VERSION", "dev")}
         else:
             status, response = 404, {"error": "not found"}
 
-        body = json.dumps(response).encode()
+        self.respond(status, "application/json", json.dumps(response).encode())
+
+    def respond(self, status, content_type, body):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
