@@ -2,23 +2,23 @@
 
 [![Deploy and rollback CI](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/workflows/ci.yml)
 
-A single-host deployment lab for Docker Compose. GitHub Actions exercises a readiness-gated rollout, automatic recovery to the last healthy image, and a corrected release. Prometheus and Grafana show which release was ready at each stage of the drill.
+A Docker Compose lab for testing automatic rollback on a single host. The demo deploys `v1`, tries a release whose readiness check returns HTTP 503, and rolls back to `v1` before deploying `v2`. GitHub Actions runs the same drill on pull requests.
 
-![Terminal output from the rollout drill showing v1 becoming ready, the bad release failing readiness, v1 being restored, and v2 becoming ready](docs/rollback-demo.gif)
+![Docker Compose terminal output showing a failed rollout, rollback to v1, and successful deployment of v2](docs/rollback-demo.gif)
 
-The GIF uses terminal output from a local Docker Compose run. Build output and repeated log lines were omitted.
+Excerpt from a local run.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    CI["GitHub Actions"] -->|"Build local images and run the drill"| Deploy["deploy.sh"]
-    Deploy -->|"Lock and save the healthy image ID"| Saved["Local rollback tag"]
-    Deploy -->|"Start the candidate and wait"| Compose["Docker Compose"]
+    CI["GitHub Actions"] -->|"Build images and run the drill"| Deploy["deploy.sh"]
+    Deploy -->|"Tag the last healthy image"| Saved["Local rollback tag"]
+    Deploy -->|"Start the new release and wait for health"| Compose["Docker Compose"]
     Compose -->|"Probe /readyz"| App["Python HTTP service"]
     Compose -->|"Unhealthy or timed out"| Rollback["Restore the saved image"]
     Saved --> Rollback
-    Rollback -->|"Start and wait again"| Compose
+    Rollback -->|"Start the previous release"| Compose
     CI -->|"Verify /healthz, /readyz, /version"| App
     Prometheus -->|"Scrape /metrics every second"| App
     Grafana -->|"Query readiness and reachability"| Prometheus
@@ -26,17 +26,17 @@ flowchart LR
 
 ## Run the rollout drill
 
-Requires Docker with Compose v2 or newer and support for `up --wait`, plus Bash, curl, and Python 3. Host ports bind to `127.0.0.1`.
+You’ll need Docker Compose v2 or later with support for `up --wait`, plus Bash, curl, and Python 3. Compose publishes the app at `127.0.0.1:8080`.
 
 ```bash
-# Optional. Start before the drill to capture the failure and recovery.
+# Optional monitoring. Start it before the drill to record the rollback.
 docker compose --profile monitoring up -d prometheus grafana
 curl --retry 20 --retry-delay 1 --retry-all-errors -fsS http://127.0.0.1:9090/-/ready
 
 bash scripts/demo.sh
 ```
 
-The drill builds three local images, deploys `v1`, checks that `bad` exits with status 1 and restores `v1`, then deploys `v2`. Smoke checks verify the running version after each stage. To deploy an individual image, run `bash scripts/deploy.sh <local-image:tag>`.
+The deploy script returns exit code 1 for the failed rollout, even when rollback succeeds. Smoke tests check `/healthz`, `/readyz`, and `/version` after the initial deploy, the rollback, and the final deploy. To try a single local image, run `bash scripts/deploy.sh <local-image:tag>`.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -45,18 +45,18 @@ The drill builds three local images, deploys `v1`, checks that `bad` exits with 
 | `/version` | Reports the running image version |
 | `/metrics` | Exposes a Prometheus readiness gauge labeled by release version |
 
-## Observe the rollback
+## Watch the rollout in Grafana
 
-Open the [Grafana dashboard](http://127.0.0.1:3000/d/deploy-rollback-lab) to see **Application reachability** and **Readiness by release**. The expected sequence is **v1 ready → bad unready → v1 ready → v2 ready**. Brief gaps may appear while Compose replaces the single app container. Prometheus also exposes the [scrape target](http://127.0.0.1:9090/targets) on the host.
+Open the [Grafana dashboard](http://127.0.0.1:3000/d/deploy-rollback-lab) and look at **Readiness by release**. You should see `v1` ready, `bad` unready, `v1` ready again, then `v2` ready. **Application reachability** shows whether Prometheus can scrape the app. Expect brief gaps while Compose replaces the container. You can also check the [Prometheus target page](http://127.0.0.1:9090/targets).
 
-Grafana is provisioned with the Prometheus data source and the dashboard at startup. The local Grafana instance allows anonymous Viewer access. With monitoring enabled, run `python3 scripts/verify-monitoring.py` within five minutes of the drill to verify the unready sample in Prometheus and the current ready release through Grafana.
+Grafana loads the Prometheus data source and dashboard on startup. Anonymous users have Viewer access. Both tools bind to localhost. Run `python3 scripts/verify-monitoring.py` within five minutes of the drill to check that Prometheus recorded `bad` as unready and Grafana can query the ready `v2` release.
 
 Stop the lab with `docker compose --profile monitoring down`. Add `--volumes` to remove its stored metrics.
 
-## Rollout and safety
+## How rollback works
 
-1. The deploy script takes a lock in the checkout and tags the current healthy container's image ID for recovery.
-2. Compose starts the candidate and waits up to 30 seconds for its HTTP readiness check.
-3. On failure, the script prints the candidate's logs and restores the saved image. The deployment still exits with status 1. If the first deployment fails, the script removes the failed container.
+1. The deploy script acquires a lock in the checkout. If the running container is healthy, the script tags its image by ID for rollback.
+2. Compose starts the new release and waits up to 30 seconds for its health check to pass. That check calls `/readyz`.
+3. If the rollout fails, the script prints the container logs and restores the saved image. On a failed first deploy, it removes the failed container.
 
 The app runs as a numeric non-root user with a read-only filesystem, all Linux capabilities dropped, and `no-new-privileges`. GitHub Actions has read-only repository permissions. Run deployments from the same checkout to share the lock. If the script is killed and `.deploy-lock` remains, confirm that no rollout is active before removing the empty directory.
