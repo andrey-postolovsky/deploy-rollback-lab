@@ -49,6 +49,27 @@ The deploy script returns exit code 1 for the failed rollout, even when rollback
 
 The drill prints recovery time from the start of the unready deployment to the point when the previous release passes its smoke checks. GitHub Actions also records it in the run summary. The measurement includes failure detection, container replacement, and smoke checks; it is not user-visible downtime or a production recovery objective. Compare runs on the same runner or host when tuning the rollout.
 
+### CI reference run
+
+In the [December 4 Compose integration job](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/runs/47387757512/job/145232578824), verified recovery took **32.18 seconds**. The restored `v1` passed smoke checks, then `v2` passed its smoke checks and the monitoring verification. Use this as a reference run, not a threshold: the job does not measure continuous availability.
+
+### Troubleshoot an unready rollout
+
+1. From the lab checkout, inspect the app before stopping the stack:
+
+   ```bash
+   docker compose ps --all app
+   docker compose logs --no-color --tail=30 app
+   ```
+
+2. Check the deploy output. Exit code 1 means the requested deploy failed, not that rollback worked. Look for `Previous version restored`, then verify the expected version independently (use `v1` for this drill):
+
+   ```bash
+   bash scripts/smoke.sh v1
+   ```
+
+3. If both deploy and rollback failed, or if there was no healthy previous release, do not report recovery. Keep the deploy output for diagnosis: after a successful rollback, the current app logs may show only the restored container, not the failed one. In CI, check the deploy step and the failure diagnostics before reviewing the cleanup step.
+
 ## Watch the rollout in Grafana
 
 Open the [Grafana dashboard](http://127.0.0.1:3000/d/deploy-rollback-lab) and look at **Readiness by release**. You should see `v1` ready, `bad` unready, `v1` ready again, then `v2` ready. **Application reachability** shows whether Prometheus can scrape the app. Expect brief gaps while Compose replaces the container. You can also check the [Prometheus target page](http://127.0.0.1:9090/targets).
