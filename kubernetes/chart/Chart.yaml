@@ -1,0 +1,5 @@
+apiVersion: v2
+name: rollback-lab
+description: Local rollout and rollback drill
+type: application
+version: 0.1.0
