@@ -40,3 +40,46 @@ jobs:
       - name: Clean up
         if: always()
         run: docker compose --profile monitoring down --volumes --remove-orphans
+
+  kind-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kind, Helm and kubectl
+        env:
+          KIND_VERSION: v0.29.0
+          HELM_VERSION: v3.19.0
+          KUBECTL_VERSION: v1.33.1
+        run: |
+          cd "$RUNNER_TEMP"
+          bin="$RUNNER_TEMP/lab-bin"
+          mkdir -p "$bin"
+
+          kind_url="https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          curl -fsSL --retry 3 "$kind_url" -o kind-linux-amd64
+          curl -fsSL --retry 3 "$kind_url.sha256sum" -o kind.sha256
+          printf '%s  kind-linux-amd64\n' "$(awk '{print $1}' kind.sha256)" | sha256sum -c
+          install -m 755 kind-linux-amd64 "$bin/kind"
+
+          helm_archive="helm-$HELM_VERSION-linux-amd64.tar.gz"
+          helm_url="https://get.helm.sh/$helm_archive"
+          curl -fsSL --retry 3 "$helm_url" -o "$helm_archive"
+          curl -fsSL --retry 3 "$helm_url.sha256sum" -o helm.sha256
+          printf '%s  %s\n' "$(awk '{print $1}' helm.sha256)" "$helm_archive" | sha256sum -c
+          tar -xzf "$helm_archive" linux-amd64/helm
+          install -m 755 linux-amd64/helm "$bin/helm"
+
+          kubectl_url="https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
+          curl -fsSL --retry 3 "$kubectl_url" -o kubectl
+          curl -fsSL --retry 3 "$kubectl_url.sha256" -o kubectl.sha256
+          printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum -c
+          install -m 755 kubectl "$bin/kubectl"
+
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Verify the Helm rollback on kind
+        run: |
+          helm lint --strict kubernetes/chart
+          bash scripts/demo-kind.sh
