@@ -40,7 +40,10 @@ jobs:
           forward_pid=
           cleanup() {
             local rc=$?
-            if [[ -n $forward_pid ]]; then kill "$forward_pid" 2>/dev/null || true; fi
+            if [[ -n $forward_pid ]]; then
+              kill "$forward_pid" 2>/dev/null || true
+              wait "$forward_pid" 2>/dev/null || true
+            fi
             if (( rc != 0 )) && [[ -s $KUBECONFIG ]]; then
               kubectl --request-timeout=8s get pods -A -o wide || true
               kubectl -n argocd --request-timeout=8s get application rollback-gitops -o yaml || true
@@ -206,7 +209,8 @@ jobs:
             app wait application/rollback-gitops --for=jsonpath='{.status.health.status}'=Healthy --timeout=120s
             target rollout status deployment/rollback-gitops --timeout=90s
             test "$(target get deployment rollback-gitops -o 'jsonpath={.spec.template.spec.containers[0].image}')" = deploy-rollback-lab:v1
-            target port-forward --address 127.0.0.1 deployment/rollback-gitops 8080:8080 >"$lab/forward.log" 2>&1 &
+            # Start kubectl directly so this PID owns the listener, not a shell function.
+            kubectl -n rollback-gitops port-forward --address 127.0.0.1 deployment/rollback-gitops 8080:8080 >"$lab/forward.log" 2>&1 &
             forward_pid=$!
             for _ in {1..30}; do
               grep -Fq 'Forwarding from 127.0.0.1:8080' "$lab/forward.log" && break
