@@ -1,0 +1,252 @@
+name: Argo CD rollback
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  argo-cd-rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kind and kubectl
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          bin="$RUNNER_TEMP/argo-lab-bin"
+          mkdir -p "$bin"
+          kind_url=https://github.com/kubernetes-sigs/kind/releases/download/v0.29.0/kind-linux-amd64
+          kubectl_url=https://dl.k8s.io/release/v1.33.1/bin/linux/amd64/kubectl
+          curl -fsSL --retry 3 "$kind_url" -o kind
+          curl -fsSL --retry 3 "$kind_url.sha256sum" -o kind.sha256
+          printf '%s  kind\n' "$(awk '{print $1}' kind.sha256)" | sha256sum -c
+          curl -fsSL --retry 3 "$kubectl_url" -o kubectl
+          curl -fsSL --retry 3 "$kubectl_url.sha256" -o kubectl.sha256
+          printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum -c
+          install -m 755 kind kubectl "$bin/"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Observe failed readiness and verify recovery after a Git revert
+        run: |
+          set -euo pipefail
+          lab=$(mktemp -d "$RUNNER_TEMP/argo-rollback.XXXXXX")
+          mkdir "$lab/fixture" "$lab/work"
+          export KUBECONFIG="$lab/kubeconfig"
+          export KIND_EXPERIMENTAL_PROVIDER=docker
+          forward_pid=
+          cleanup() {
+            local rc=$?
+            if [[ -n $forward_pid ]]; then kill "$forward_pid" 2>/dev/null || true; fi
+            if (( rc != 0 )) && [[ -s $KUBECONFIG ]]; then
+              kubectl --request-timeout=8s get pods -A -o wide || true
+              kubectl -n argocd --request-timeout=8s get application rollback-gitops -o yaml || true
+              kubectl -n rollback-gitops --request-timeout=8s get events --sort-by=.lastTimestamp || true
+              kubectl -n rollback-gitops --request-timeout=8s logs git-fixture --tail=30 || true
+              cat "$lab/forward.log" 2>/dev/null || true
+            fi
+            kind delete cluster --name rollback-argo
+          }
+          trap cleanup EXIT
+
+          # Only the public chart goes into a runner-local Git repository.
+          cp -R kubernetes "$lab/work/"
+          git -C "$lab/fixture" init -q --bare --initial-branch=practice lab.git
+          git -C "$lab/work" init -q --initial-branch=practice
+          git -C "$lab/work" config user.name "Rollback lab fixture"
+          git -C "$lab/work" config user.email "fixture@example.invalid"
+          git -C "$lab/work" add kubernetes/chart
+          git -C "$lab/work" commit -qm "Deploy v1"
+          publish() {
+            git -C "$lab/work" push -q "$lab/fixture/lab.git" HEAD:refs/heads/practice
+          }
+          publish
+
+          # Smart HTTP serves read-only Git inside the cluster. No external push.
+          cat >"$lab/fixture/git-http.py" <<'PY'
+          import os
+          import subprocess
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from urllib.parse import urlsplit
+
+          class GitHandler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.serve_git()
+
+              def do_POST(self):
+                  self.serve_git()
+
+              def serve_git(self):
+                  url = urlsplit(self.path)
+                  if not (
+                      (self.command == "GET" and url.path == "/lab.git/info/refs"
+                       and url.query == "service=git-upload-pack")
+                      or (self.command == "POST" and url.path == "/lab.git/git-upload-pack")
+                  ):
+                      self.send_error(404)
+                      return
+                  size = int(self.headers.get("Content-Length", "0"))
+                  env = dict(os.environ, GIT_PROJECT_ROOT="/fixture", GIT_HTTP_EXPORT_ALL="1",
+                             PATH_INFO=url.path, QUERY_STRING=url.query, REQUEST_METHOD=self.command,
+                             CONTENT_TYPE=self.headers.get("Content-Type", ""), CONTENT_LENGTH=str(size),
+                             HTTP_GIT_PROTOCOL=self.headers.get("Git-Protocol", ""),
+                             GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.directory",
+                             GIT_CONFIG_VALUE_0="/fixture/lab.git")
+                  result = subprocess.run(["git", "http-backend"], input=self.rfile.read(size),
+                                          env=env, capture_output=True, check=True, timeout=30)
+                  headers, body = result.stdout.split(b"\r\n\r\n", 1)
+                  fields = [line.decode().split(": ", 1) for line in headers.split(b"\r\n")]
+                  self.send_response(next((int(v.split()[0]) for k, v in fields if k == "Status"), 200))
+                  for key, value in fields:
+                      if key != "Status":
+                          self.send_header(key, value)
+                  self.end_headers()
+                  self.wfile.write(body)
+
+          ThreadingHTTPServer(("0.0.0.0", 8000), GitHandler).serve_forever()
+          PY
+          docker build -t rollback-git-fixture:ci -f - "$lab" <<'DOCKERFILE'
+          FROM python:3.13-slim
+          RUN apt-get update \
+              && apt-get install -y --no-install-recommends git \
+              && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          chmod 755 "$lab/fixture"
+          cat >"$lab/kind.yaml" <<YAML
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          nodes:
+            - role: control-plane
+              extraMounts:
+                - hostPath: $lab/fixture
+                  containerPath: /git-fixture
+                  readOnly: true
+          YAML
+          kind create cluster --name rollback-argo --config "$lab/kind.yaml" --wait 120s
+          docker build --build-arg APP_VERSION=v1 -t deploy-rollback-lab:v1 .
+          docker build --build-arg APP_VERSION=bad --build-arg APP_READY=0 -t deploy-rollback-lab:bad .
+          kind load docker-image --name rollback-argo rollback-git-fixture:ci deploy-rollback-lab:v1 deploy-rollback-lab:bad
+          kubectl create namespace argocd
+          kubectl create namespace rollback-gitops
+          kubectl -n rollback-gitops apply -f - <<'YAML'
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: git-fixture
+            labels:
+              app: git-fixture
+          spec:
+            automountServiceAccountToken: false
+            containers:
+              - name: git
+                image: rollback-git-fixture:ci
+                imagePullPolicy: Never
+                command: [python, /fixture/git-http.py]
+                ports:
+                  - containerPort: 8000
+                readinessProbe:
+                  tcpSocket:
+                    port: 8000
+                volumeMounts:
+                  - name: fixture
+                    mountPath: /fixture
+                    readOnly: true
+            volumes:
+              - name: fixture
+                hostPath:
+                  path: /git-fixture
+                  type: Directory
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: git-fixture
+          spec:
+            selector:
+              app: git-fixture
+            ports:
+              - port: 8000
+          YAML
+          kubectl -n rollback-gitops wait --for=condition=Ready pod/git-fixture --timeout=90s
+          kubectl -n argocd apply --server-side --force-conflicts \
+            -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.4.16/manifests/install.yaml
+          kubectl -n argocd wait --for=condition=Established crd/applications.argoproj.io --timeout=90s
+          kubectl -n argocd rollout status deployment/argocd-repo-server --timeout=180s
+          kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=180s
+          kubectl -n argocd apply -f - <<'YAML'
+          apiVersion: argoproj.io/v1alpha1
+          kind: Application
+          metadata:
+            name: rollback-gitops
+          spec:
+            project: default
+            source:
+              repoURL: http://git-fixture.rollback-gitops.svc.cluster.local:8000/lab.git
+              targetRevision: practice
+              path: kubernetes/chart
+            destination:
+              server: https://kubernetes.default.svc
+              namespace: rollback-gitops
+            syncPolicy:
+              automated: {}
+          YAML
+
+          app() { kubectl -n argocd "$@"; }
+          target() { kubectl -n rollback-gitops "$@"; }
+          synced_commit() {
+            local revision=$1
+            app annotate application rollback-gitops argocd.argoproj.io/refresh=hard --overwrite
+            app wait application/rollback-gitops --for=jsonpath='{.status.sync.revision}'="$revision" --timeout=240s
+            app wait application/rollback-gitops --for=jsonpath='{.status.sync.status}'=Synced --timeout=90s
+          }
+          smoke_v1() {
+            app wait application/rollback-gitops --for=jsonpath='{.status.health.status}'=Healthy --timeout=120s
+            target rollout status deployment/rollback-gitops --timeout=90s
+            test "$(target get deployment rollback-gitops -o 'jsonpath={.spec.template.spec.containers[0].image}')" = deploy-rollback-lab:v1
+            target port-forward --address 127.0.0.1 deployment/rollback-gitops 8080:8080 >"$lab/forward.log" 2>&1 &
+            forward_pid=$!
+            for _ in {1..30}; do
+              grep -Fq 'Forwarding from 127.0.0.1:8080' "$lab/forward.log" && break
+              kill -0 "$forward_pid"
+              sleep 1
+            done
+            grep -Fq 'Forwarding from 127.0.0.1:8080' "$lab/forward.log"
+            bash scripts/smoke.sh v1
+            kill "$forward_pid"
+            wait "$forward_pid" 2>/dev/null || true
+            forward_pid=
+          }
+          synced_commit "$(git -C "$lab/work" rev-parse HEAD)"
+          smoke_v1
+
+          sed -i 's/^  tag: v1$/  tag: bad/' "$lab/work/kubernetes/chart/values.yaml"
+          git -C "$lab/work" commit -qam "Deploy deliberately unready image"
+          bad_sha=$(git -C "$lab/work" rev-parse HEAD)
+          publish
+          synced_commit "$bad_sha"
+          bad_pod=
+          for _ in {1..30}; do
+            bad_pod=$(target get pods -l app.kubernetes.io/instance=rollback-gitops -o json |
+              jq -r '.items[] | select(.spec.containers[0].image=="deploy-rollback-lab:bad") | .metadata.name' | head -n 1)
+            [[ -z $bad_pod ]] || break
+            sleep 2
+          done
+          test -n "$bad_pod"
+          for _ in {1..30}; do
+            event=$(target get events --field-selector "involvedObject.name=$bad_pod,reason=Unhealthy" -o json |
+              jq -r '[.items[].message | select(contains("503"))] | first // ""')
+            [[ -z $event ]] || break
+            sleep 2
+          done
+          test -n "$event"
+          printf 'Bad commit %s was Synced; bad pod %s reported: %s\n' "$bad_sha" "$bad_pod" "$event"
+
+          git -C "$lab/work" revert --no-edit "$bad_sha"
+          revert_sha=$(git -C "$lab/work" rev-parse HEAD)
+          publish
+          synced_commit "$revert_sha"
+          smoke_v1
+          printf 'Revert commit %s is Synced and Healthy; restored v1 passed a fresh smoke test.\n' "$revert_sha"
