@@ -2,6 +2,8 @@
 
 Helm and Argo CD change the desired workload version. This drill keeps both versions running and changes only which version gets requests.
 
+To run the same drill as CI, use `bash scripts/demo-istio.sh`. For a step-by-step walkthrough, follow the commands below instead.
+
 ## Prepare a disposable mesh
 
 Use Docker, kind, kubectl, Helm, Python 3, and istioctl 1.32.1. Run from the repository root. Start in a fresh shell and use only the disposable kubeconfig below.
@@ -35,10 +37,10 @@ done
 k run traffic-client --image=deploy-rollback-lab:v1 --image-pull-policy=Never \
   --restart=Never --command -- python -c 'import time; time.sleep(3600)'
 k wait pod/traffic-client --for=condition=Ready --timeout=120s
-k get pod traffic-client -o 'jsonpath={.spec.containers[*].name}{"\n"}'
+k get pod traffic-client -o 'jsonpath={.status.containerStatuses[*].name}{"\n"}{.status.initContainerStatuses[*].name}{"\n"}'
 ```
 
-Confirm that the client has an istio-proxy container before continuing. Requests go through that proxy, not a direct pod port-forward.
+Confirm that the client lists `istio-proxy` before continuing. Kubernetes may report a native sidecar under `initContainerStatuses` rather than `containerStatuses`. Requests go through that proxy, not a direct pod port-forward.
 
 ## Change route weights and measure responses
 
