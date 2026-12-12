@@ -48,7 +48,10 @@ done
 k run traffic-client --image=deploy-rollback-lab:v1 --image-pull-policy=Never \
   --restart=Never --command -- python -c 'import time; time.sleep(3600)'
 k wait pod/traffic-client --for=condition=Ready --timeout=120s
-k get pod traffic-client -o json | jq -e 'any(.status.containerStatuses[]; .name == "istio-proxy" and .ready)' >/dev/null
+k get pod traffic-client -o json |
+  jq -e 'any((.status.containerStatuses // []) + (.status.initContainerStatuses // []) | .[];
+    .name == "istio-proxy" and .ready)' >/dev/null
+echo 'The traffic client has a ready Istio sidecar.'
 
 route() {
   k apply -f - <<YAML
