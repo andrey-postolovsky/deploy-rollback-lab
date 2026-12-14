@@ -96,6 +96,19 @@ test "$(kubectl -n rollback-gitops get deployment rollback-gitops \
 
 Open a fresh port-forward and rerun `bash scripts/smoke.sh v1`. The revert SHA, healthy deployment, desired image and smoke result together prove recovery. Stop the port-forward and run `kind delete cluster --name rollback-gitops` to remove the lab.
 
+## Troubleshoot a failed drill
+
+Check the commit Argo CD sees, then the Kubernetes rollout, then the smoke test. These are three separate checks. Run the commands from section 3 only against the lab kubeconfig (`kind-rollback-gitops` for the manual drill).
+
+| What you see | Check next |
+| --- | --- |
+| The revision is not the expected Git SHA. | Check that the revert was pushed to the branch in `spec.source.targetRevision`. Compare the branch tip with `.status.sync.revision`. In CI the source is the runner-local Git fixture, not GitHub. |
+| The expected SHA is `Synced`, but the app is not `Healthy`. | Inspect the new pod and its events in `rollback-gitops`. A readiness HTTP 503 from the `bad` image is expected before the revert, not after it. |
+| The app returns `v1`, but the bad rollout is still present. | The old pod may still be serving. Do not count this as recovery until the revert SHA is synced, the Deployment rollout has completed with the desired `v1` image, and a fresh smoke test passes. |
+| The Deployment is healthy, but port-forward fails with “address already in use.” | Stop the old lab port-forward and check that the new one owns local port 8080 before rerunning smoke. A stale forward is a test problem, not an Argo CD health signal. |
+
+Compare with the [passing Argo CD CI job](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/runs/48958803616/job/150582958053). Its two decisive log lines are the bad SHA synced with a 503 from the bad pod, and the revert SHA synced and healthy with a fresh `v1` smoke result.
+
 **Interview question:** In the Helm drill and the GitOps drill, what detects the failure, and what actually triggers recovery?
 
 [Argo CD: Helm rendering](https://argo-cd.readthedocs.io/en/stable/user-guide/helm/) · [Automated sync](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/)
