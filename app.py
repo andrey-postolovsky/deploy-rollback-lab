@@ -1,6 +1,13 @@
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+try:
+    SOURCE_REVISION = Path(__file__).with_name("source-revision").read_text().strip()
+except FileNotFoundError:
+    SOURCE_REVISION = "unknown"
 
 
 def is_ready():
@@ -25,7 +32,10 @@ class Handler(BaseHTTPRequestHandler):
             ready = is_ready()
             status, response = (200 if ready else 503), {"ready": ready}
         elif self.path == "/version":
-            status, response = 200, {"version": os.getenv("APP_VERSION", "dev")}
+            status, response = 200, {
+                "version": os.getenv("APP_VERSION", "dev"),
+                "source_revision": SOURCE_REVISION,
+            }
         else:
             status, response = 404, {"error": "not found"}
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-for tool in docker kind helm kubectl jq curl python3; do
+for tool in docker kind helm kubectl jq curl python3 git; do
   command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
 
@@ -13,6 +13,7 @@ export KIND_EXPERIMENTAL_PROVIDER=docker
 release=rollback-lab
 chart=kubernetes/chart
 image=deploy-rollback-lab
+source_revision=$(git rev-parse --verify HEAD)
 forward_pid=
 cleanup() {
   local status=$?
@@ -30,14 +31,43 @@ cleanup() {
 }
 trap cleanup EXIT
 
+assert_source_revision() {
+  local expected=$1 payload actual
+  payload=$(curl -fsS --max-time 5 http://127.0.0.1:8080/version) || return 1
+  actual=$(jq -er '.source_revision | select(type == "string" and length > 0)' <<< "$payload") || {
+    echo 'No source revision in /version' >&2
+    return 1
+  }
+  if [[ $actual != "$expected" ]]; then
+    printf 'Expected source revision %s, got %s\n' "$expected" "$actual" >&2
+    return 1
+  fi
+}
+
 smoke() {
-  local tag=$1
+  local tag=$1 check_mismatch=${2:-} wrong output
   kubectl rollout status "deployment/$release" --timeout=90s
   kubectl port-forward --address 127.0.0.1 "deployment/$release" 8080:8080 >"$tmp/forward.log" 2>&1 &
   forward_pid=$!
   for ((i=0; i<50; i++)); do
     if grep -Fq 'Forwarding from 127.0.0.1:8080' "$tmp/forward.log"; then
       bash scripts/smoke.sh "$tag"
+      assert_source_revision "$source_revision"
+      if [[ $check_mismatch == check-mismatch ]]; then
+        # The endpoint is healthy and has the right release name, but the
+        # build revision it reports does not match this test expectation.
+        wrong="0${source_revision:1}"
+        if [[ $wrong == "$source_revision" ]]; then wrong="1${source_revision:1}"; fi
+        if output=$(assert_source_revision "$wrong" 2>&1); then
+          echo 'Expected source revision check to fail.' >&2
+          return 1
+        fi
+        if [[ $output != "Expected source revision $wrong, got $source_revision" ]]; then
+          printf 'Unexpected result from revision check: %s\n' "$output" >&2
+          return 1
+        fi
+        echo 'Verified that a healthy same-version response fails the wrong-revision check.'
+      fi
       kill "$forward_pid"
       wait "$forward_pid" 2>/dev/null || true
       forward_pid=
@@ -54,12 +84,13 @@ kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 120s
 for tag in v1 bad v2; do
   ready=1
   if [[ $tag == bad ]]; then ready=0; fi
-  docker build --build-arg APP_VERSION="$tag" --build-arg APP_READY="$ready" -t "$image:$tag" .
+  docker build --build-arg APP_VERSION="$tag" --build-arg APP_READY="$ready" \
+    --build-arg APP_SOURCE_REVISION="$source_revision" -t "$image:$tag" .
 done
 kind load docker-image "$image:v1" "$image:bad" "$image:v2" --name "$cluster"
 
 helm install "$release" "$chart" --atomic --timeout 90s
-smoke v1
+smoke v1 check-mismatch
 
 # Give the bad pod time to start and fail readiness. --atomic then restores v1.
 if helm upgrade "$release" "$chart" --set-string image.tag=bad --atomic --timeout 45s; then
