@@ -1,0 +1,48 @@
+name: Istio traffic rollback
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  istio-traffic-rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kind, kubectl, Helm and Istio
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          bin="$RUNNER_TEMP/istio-lab-bin"
+          mkdir -p "$bin"
+
+          kind_url=https://github.com/kubernetes-sigs/kind/releases/download/v0.29.0/kind-linux-amd64
+          curl -fsSL --retry 3 "$kind_url" -o kind
+          curl -fsSL --retry 3 "$kind_url.sha256sum" -o kind.sha256
+          printf '%s  kind\n' "$(awk '{print $1}' kind.sha256)" | sha256sum -c
+          kubectl_url=https://dl.k8s.io/release/v1.33.1/bin/linux/amd64/kubectl
+          curl -fsSL --retry 3 "$kubectl_url" -o kubectl
+          curl -fsSL --retry 3 "$kubectl_url.sha256" -o kubectl.sha256
+          printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum -c
+          install -m 755 kind kubectl "$bin/"
+
+          helm_archive=helm-v3.19.0-linux-amd64.tar.gz
+          curl -fsSL --retry 3 "https://get.helm.sh/$helm_archive" -o "$helm_archive"
+          curl -fsSL --retry 3 "https://get.helm.sh/$helm_archive.sha256sum" -o helm.sha256
+          printf '%s  %s\n' "$(awk '{print $1}' helm.sha256)" "$helm_archive" | sha256sum -c
+          tar -xzf "$helm_archive" linux-amd64/helm
+          install -m 755 linux-amd64/helm "$bin/"
+
+          istio_archive=istio-1.32.1-linux-amd64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/istio/istio/releases/download/1.32.1/$istio_archive" -o "$istio_archive"
+          printf '%s  %s\n' 8bacf029d2aa34503d0af3ed90e4fb1d2721d461840aa4557c0e858a0e3abb50 "$istio_archive" | sha256sum -c
+          tar -xzf "$istio_archive" istio-1.32.1/bin/istioctl
+          install -m 755 istio-1.32.1/bin/istioctl "$bin/"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Verify the canary route and full traffic rollback
+        run: bash scripts/demo-istio.sh
