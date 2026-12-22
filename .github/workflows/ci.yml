@@ -24,6 +24,8 @@ jobs:
           bash -n scripts/demo.sh
           docker compose --profile monitoring config --quiet
           python3 -m py_compile app.py scripts/verify-monitoring.py
+      - name: Test smoke-check diagnostics
+        run: python3 scripts/test-smoke.py -v
       - name: Start Prometheus and Grafana
         run: |
           docker compose --profile monitoring up -d prometheus grafana
