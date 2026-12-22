@@ -2,7 +2,7 @@
 
 [![Deploy and rollback CI](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/workflows/ci.yml)
 
-Three rollback drills for the same HTTP service: Docker Compose on one host, Helm on kind, and Argo CD on kind. Each drill starts with `v1`, introduces a release whose readiness endpoint returns HTTP 503, and checks that `v1` is healthy again. GitHub Actions runs all three drills.
+Four rollback drills for the same HTTP service. Docker Compose, Helm, and Argo CD recover from an unready release (`/readyz` returns HTTP 503). Istio instead redirects traffic between two healthy versions without replacing either deployment.
 
 ## Choose a rollback drill
 
@@ -11,14 +11,15 @@ Three rollback drills for the same HTTP service: Docker Compose on one host, Hel
 | [Docker Compose](#run-the-rollout-drill) | The deploy script restores the saved image after the new release fails its health check. | Fresh checks on `/healthz`, `/readyz`, and `/version` confirm that `v1` is back. | [Job log](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/runs/50081722559/job/154403996579) |
 | [Helm on kind](kubernetes/README.md) | Helm 3 `--atomic` rolls back the upgrade if the workload doesn’t become ready before the upgrade timeout. | Helm records revision 2 as failed and revision 3 as deployed with the `v1` image; a fresh smoke test passes. | [Job log](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/runs/50081722559/job/154403996337) |
 | [Argo CD on kind](docs/argo-cd-rollback.md) | You revert the bad Git commit; Argo CD syncs the revert. | The app reports the exact revert commit, the deployment is healthy with the desired `v1` image, and a fresh smoke test passes. | [Job log](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/runs/50081722528/job/154403996276) |
+| [Istio on kind](docs/istio-traffic-rollback.md) | The lab changes VirtualService route weights from 90/10 to 100/0. | A fresh sample of 100 requests returns only `v1`, while both deployments stay available. | [Job log](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/runs/48962020188/job/150593186518) |
 
-The job links are recorded examples from one tested revision, not the current status of `main`. Compose and Helm initiate rollback automatically in these drills; the Argo CD drill first requires a Git revert.
+The job links are recorded examples from tested revisions, not the current status of `main`. The badge tracks Compose and Helm; Argo CD and Istio have separate PR workflows. Compose and Helm initiate rollback automatically; Argo CD requires a Git revert, while Istio requires an explicit route change.
 
 ![Docker Compose terminal output showing a failed rollout, rollback to v1, and successful deployment of v2](docs/rollback-demo.gif)
 
 Excerpt from a local Docker Compose run.
 
-## Architecture
+## Docker Compose architecture
 
 ```mermaid
 flowchart LR
@@ -33,6 +34,49 @@ flowchart LR
     Prometheus -->|"Scrape /metrics every second"| App
     Grafana -->|"Query readiness and reachability"| Prometheus
 ```
+
+## Kubernetes recovery paths
+
+### Helm: restore the workload
+
+```mermaid
+flowchart TD
+    Upgrade["Helm upgrade --atomic"] -->|Deploy bad image| Workload["Kubernetes Deployment"]
+    Workload --> Probe["Readiness probe returns HTTP 503"]
+    Probe --> Timeout["Upgrade fails at timeout"]
+    Timeout --> Rollback["Helm restores revision 1 as revision 3"]
+    Rollback --> Verify["Fresh smoke test verifies v1"]
+```
+
+Kubernetes reports readiness; Helm decides to roll back. The kind drill also checks the source revision reported by the running build.
+
+### Argo CD: restore the desired state in Git
+
+```mermaid
+flowchart TD
+    Desired["Git: bad image tag"] --> Sync["Argo CD syncs bad commit"]
+    Sync --> Workload["Deployment: bad pod unready"]
+    Workload -->|Operator sees HTTP 503| Revert["Operator reverts Git commit"]
+    Revert --> Apply["Argo CD syncs revert commit"]
+    Apply --> Ready["Healthy v1 deployment"]
+    Ready --> Verify["Verify exact revert SHA and fresh smoke test"]
+```
+
+Argo CD applies the desired state. The revert is a separate operator action, not an automatic rollback on failed readiness.
+
+### Istio: restore the route, not the workload
+
+```mermaid
+flowchart TD
+    Client["Traffic client: /version"] --> Proxy["Client Envoy sidecar"]
+    Route["VirtualService: 90/10 then 100/0"] -.-> Proxy
+    Proxy -->|90% then 100%| Stable["Service app-v1"]
+    Proxy -->|10% then 0%| Canary["Service app-v2"]
+    Stable --> V1["v1 deployment: available"]
+    Canary --> V2["v2 deployment: available"]
+```
+
+The existing drill changes the weights explicitly, then sends a new 100-request sample through the mesh. The configured weights are not measured percentages; the sample must return only v1 after rollback. Both deployments remain available.
 
 ## Run the rollout drill
 
