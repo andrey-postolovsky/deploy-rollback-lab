@@ -2,11 +2,21 @@
 
 [![Deploy and rollback CI](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/workflows/ci.yml)
 
-A Docker Compose lab for testing automatic rollback on a single host. The demo deploys `v1`, tries a release whose readiness check returns HTTP 503, and rolls back to `v1` before deploying `v2`. GitHub Actions runs the same drill on pull requests.
+Three rollback drills for the same HTTP service: Docker Compose on one host, Helm on kind, and Argo CD on kind. Each drill starts with `v1`, introduces a release whose readiness endpoint returns HTTP 503, and checks that `v1` is healthy again. GitHub Actions runs all three drills.
+
+## Choose a rollback drill
+
+| Drill | What starts recovery | How recovery is verified | Verified CI example |
+| --- | --- | --- | --- |
+| [Docker Compose](#run-the-rollout-drill) | The deploy script restores the saved image after the new release fails its health check. | Fresh checks on `/healthz`, `/readyz`, and `/version` confirm that `v1` is back. | [Job log](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/runs/50081722559/job/154403996579) |
+| [Helm on kind](kubernetes/README.md) | Helm 3 `--atomic` rolls back the upgrade if the workload doesn’t become ready before the upgrade timeout. | Helm records revision 2 as failed and revision 3 as deployed with the `v1` image; a fresh smoke test passes. | [Job log](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/runs/50081722559/job/154403996337) |
+| [Argo CD on kind](docs/argo-cd-rollback.md) | You revert the bad Git commit; Argo CD syncs the revert. | The app reports the exact revert commit, the deployment is healthy with the desired `v1` image, and a fresh smoke test passes. | [Job log](https://github.com/andrey-postolovsky/deploy-rollback-lab/actions/runs/50081722528/job/154403996276) |
+
+The job links are recorded examples from one tested revision, not the current status of `main`. Compose and Helm initiate rollback automatically in these drills; the Argo CD drill first requires a Git revert.
 
 ![Docker Compose terminal output showing a failed rollout, rollback to v1, and successful deployment of v2](docs/rollback-demo.gif)
 
-Excerpt from a local run.
+Excerpt from a local Docker Compose run.
 
 ## Architecture
 
