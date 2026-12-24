@@ -69,6 +69,9 @@ spec:
         - name: app
           image: deploy-rollback-lab:v1
           imagePullPolicy: Never
+          env:
+            - name: APP_WORK_FAIL
+              value: "0"
           ports:
             - name: http
               containerPort: 8080
@@ -94,4 +97,13 @@ spec:
               - primary
       steps:
         - setWeight: 20
-        - pause: {}
+        # Allow the sample and Prometheus scrapes to complete before evaluation.
+        - pause:
+            duration: 90s
+        - analysis:
+            templates:
+              - templateName: canary-work-errors
+            args:
+              - name: canary-hash
+                valueFrom:
+                  podTemplateHashValue: Latest

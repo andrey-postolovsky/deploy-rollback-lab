@@ -41,5 +41,6 @@ jobs:
         run: |
           bash -n scripts/demo-rollouts.sh
           python3 scripts/test-rollouts-traffic.py -v
-      - name: Verify controller-driven canary traffic
+          python3 scripts/test-rollouts-analysis.py -v
+      - name: Verify metric-driven canary abort
         run: bash scripts/demo-rollouts.sh

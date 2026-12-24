@@ -16,9 +16,11 @@ k() { kubectl -n rollback-rollouts "$@"; }
 cleanup() {
   local rc=$?
   if (( rc != 0 )) && [[ -s $KUBECONFIG ]]; then
-    k --request-timeout=8s get rollout,rs,pods,svc,virtualservice -o wide || true
+    k --request-timeout=8s get rollout,analysisrun,rs,pods,svc,virtualservice -o wide || true
     k --request-timeout=8s get events --sort-by=.lastTimestamp || true
     k --request-timeout=8s get rollout app -o yaml || true
+    k --request-timeout=8s get analysisrun -o yaml || true
+    k --request-timeout=8s logs deployment/rollout-prometheus --tail=80 || true
     timeout 15s istioctl proxy-config routes traffic-client -n rollback-rollouts || true
   fi
   kind delete cluster --name "$cluster" || true
@@ -34,7 +36,7 @@ rollouts_version=v1.10.2
 curl -fsSL --retry 3 "https://github.com/argoproj/argo-rollouts/releases/download/$rollouts_version/install.yaml" -o "$lab_dir/rollouts.yaml"
 printf '%s  %s\n' b8280994791eaee7eb91c8b84450efcc6e0292fca5aafc18c1b0ebc5d18dbefe "$lab_dir/rollouts.yaml" | sha256sum -c
 kubectl apply -n argo-rollouts --server-side -f "$lab_dir/rollouts.yaml"
-kubectl wait crd/rollouts.argoproj.io --for=condition=Established --timeout=90s
+kubectl wait crd/rollouts.argoproj.io crd/analysisruns.argoproj.io crd/analysistemplates.argoproj.io --for=condition=Established --timeout=90s
 kubectl -n argo-rollouts rollout status deployment/argo-rollouts --timeout=180s
 
 kubectl create namespace rollback-rollouts
@@ -43,6 +45,8 @@ for version in v1 v2; do
   docker build --build-arg APP_VERSION="$version" --build-arg APP_SOURCE_REVISION="$source_revision" -t "deploy-rollback-lab:$version" .
   kind load docker-image "deploy-rollback-lab:$version" --name "$cluster"
 done
+k apply -f kubernetes/rollouts/prometheus.yaml
+k rollout status deployment/rollout-prometheus --timeout=180s
 k apply -f kubernetes/rollouts/canary.yaml
 k wait rollout/app --for=jsonpath='{.status.phase}'=Healthy --timeout=180s
 
@@ -74,9 +78,11 @@ check_traffic() {
 }
 assert_weights 100 0
 check_traffic stable
+check_traffic work-stable
 
-# Change only the Rollout's pod template; the controller owns the route weights.
-k patch rollout app --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/image","value":"deploy-rollback-lab:v2"}]'
+# Change the pod template only; the controller owns the route weights.
+# v2 remains Ready but the synthetic /work endpoint returns HTTP 503.
+k patch rollout app --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/image","value":"deploy-rollback-lab:v2"},{"op":"replace","path":"/spec/template/spec/containers/0/env/0/value","value":"1"}]'
 k wait rollout/app --for=jsonpath='{.status.phase}'=Paused --timeout=240s
 
 status=$(k get rollout app -o json)
@@ -96,3 +102,26 @@ done
 assert_weights 80 20
 check_traffic canary
 echo 'Verified the paused canary: controller-managed 80/20 route, distinct ready ReplicaSets, and real v1/v2 responses.'
+check_traffic work-canary
+
+# Wait for the timed pause to elapse and the controller to make the decision.
+# Never call abort, patch weights, or revert the image in this drill.
+k wait rollout/app --for=jsonpath='{.status.abort}'=true --timeout=240s
+uid=$(jq -er '.metadata.uid' <<< "$status")
+run=$(k get analysisrun -o json | jq -cer --arg uid "$uid" --arg hash "$canary" '
+  [.items[] | select(any(.metadata.ownerReferences[]?; .uid == $uid)) |
+    select(any(.spec.args[]?; .name == "canary-hash" and .value == $hash))] |
+  select(length == 1) | .[0]')
+python3 scripts/assert-rollouts-analysis.py <<< "$run"
+
+for attempt in {1..30}; do
+  if assert_weights 100 0; then break; fi
+  sleep 2
+done
+assert_weights 100 0
+status=$(k get rollout app -o json)
+jq -e --arg stable "$stable" '.status.abort == true and .status.stableRS == $stable' <<< "$status" >/dev/null
+test "$(k get service app-stable -o 'jsonpath={.spec.selector.rollouts-pod-template-hash}')" = "$stable"
+check_traffic stable
+check_traffic work-stable
+echo 'Verified automatic abort: failed measured analysis, 100/0 route, same stable ReplicaSet, 100 fresh successful v1 work responses.'
