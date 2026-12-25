@@ -15,6 +15,8 @@ chart=kubernetes/chart
 image=deploy-rollback-lab
 source_revision=$(git rev-parse --verify HEAD)
 forward_pid=
+forward_pod=
+source scripts/kind-forward.sh
 cleanup() {
   local status=$?
   if [[ -n $forward_pid ]]; then
@@ -22,7 +24,11 @@ cleanup() {
     wait "$forward_pid" 2>/dev/null || true
   fi
   if (( status != 0 )) && [[ -s $KUBECONFIG ]]; then
-    kubectl get deployments,pods -o wide || true
+    printf 'Last port-forward target: %s\n' "${forward_pod:-none}" >&2
+    if [[ -f $tmp/forward.log ]]; then
+      cat "$tmp/forward.log" >&2
+    fi
+    kubectl get deployments,replicasets,pods -o wide || true
     kubectl get events --sort-by=.lastTimestamp || true
     helm history "$release" || true
   fi
@@ -47,37 +53,31 @@ assert_source_revision() {
 smoke() {
   local tag=$1 check_mismatch=${2:-} wrong output
   kubectl rollout status "deployment/$release" --timeout=90s
-  kubectl port-forward --address 127.0.0.1 "deployment/$release" 8080:8080 >"$tmp/forward.log" 2>&1 &
+  forward_pod=$(select_ready_pod "$release" "$image:$tag")
+  printf 'Forwarding Ready pod %s (expected image %s:%s)\n' "$forward_pod" "$image" "$tag"
+  kubectl port-forward --address 127.0.0.1 "pod/$forward_pod" 8080:8080 >"$tmp/forward.log" 2>&1 &
   forward_pid=$!
-  for ((i=0; i<50; i++)); do
-    if grep -Fq 'Forwarding from 127.0.0.1:8080' "$tmp/forward.log"; then
-      bash scripts/smoke.sh "$tag"
-      assert_source_revision "$source_revision"
-      if [[ $check_mismatch == check-mismatch ]]; then
-        # The endpoint is healthy and has the right release name, but the
-        # build revision it reports does not match this test expectation.
-        wrong="0${source_revision:1}"
-        if [[ $wrong == "$source_revision" ]]; then wrong="1${source_revision:1}"; fi
-        if output=$(assert_source_revision "$wrong" 2>&1); then
-          echo 'Expected source revision check to fail.' >&2
-          return 1
-        fi
-        if [[ $output != "Expected source revision $wrong, got $source_revision" ]]; then
-          printf 'Unexpected result from revision check: %s\n' "$output" >&2
-          return 1
-        fi
-        echo 'Verified that a healthy same-version response fails the wrong-revision check.'
-      fi
-      kill "$forward_pid"
-      wait "$forward_pid" 2>/dev/null || true
-      forward_pid=
-      return 0
+  wait_for_kind_forward "$forward_pid" "$tmp/forward.log"
+  bash scripts/smoke.sh "$tag"
+  assert_source_revision "$source_revision"
+  if [[ $check_mismatch == check-mismatch ]]; then
+    # The endpoint is healthy and has the right release name, but the
+    # build revision it reports does not match this test expectation.
+    wrong="0${source_revision:1}"
+    if [[ $wrong == "$source_revision" ]]; then wrong="1${source_revision:1}"; fi
+    if output=$(assert_source_revision "$wrong" 2>&1); then
+      echo 'Expected source revision check to fail.' >&2
+      return 1
     fi
-    if ! kill -0 "$forward_pid" 2>/dev/null; then break; fi
-    sleep 0.2
-  done
-  cat "$tmp/forward.log" >&2
-  return 1
+    if [[ $output != "Expected source revision $wrong, got $source_revision" ]]; then
+      printf 'Unexpected result from revision check: %s\n' "$output" >&2
+      return 1
+    fi
+    echo 'Verified that a healthy same-version response fails the wrong-revision check.'
+  fi
+  kill "$forward_pid" 2>/dev/null || true
+  wait "$forward_pid" 2>/dev/null || true
+  forward_pid=
 }
 
 kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 120s

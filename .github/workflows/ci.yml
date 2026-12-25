@@ -81,6 +81,11 @@ jobs:
           install -m 755 kubectl "$bin/kubectl"
 
           echo "$bin" >> "$GITHUB_PATH"
+      - name: Test Helm smoke forwarding helpers
+        run: |
+          bash -n scripts/demo-kind.sh
+          bash -n scripts/kind-forward.sh
+          python3 scripts/test-kind-forward.py -v
       - name: Verify the Helm rollback on kind
         run: |
           helm lint --strict kubernetes/chart

@@ -1,0 +1,109 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: app-stable
+spec:
+  selector:
+    app: rollout-lab
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app-canary
+spec:
+  selector:
+    app: rollout-lab
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: app
+spec:
+  hosts:
+    - app-stable.rollback-rollouts.svc.cluster.local
+  http:
+    - name: primary
+      route:
+        - destination:
+            host: app-stable
+            port:
+              number: 8080
+          weight: 100
+        - destination:
+            host: app-canary
+            port:
+              number: 8080
+          weight: 0
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: app
+spec:
+  replicas: 2
+  progressDeadlineSeconds: 180
+  selector:
+    matchLabels:
+      app: rollout-lab
+  template:
+    metadata:
+      labels:
+        app: rollout-lab
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: deploy-rollback-lab:v1
+          imagePullPolicy: Never
+          env:
+            - name: APP_WORK_FAIL
+              value: "0"
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+  strategy:
+    canary:
+      stableService: app-stable
+      canaryService: app-canary
+      trafficRouting:
+        istio:
+          virtualService:
+            name: app
+            routes:
+              - primary
+      steps:
+        - setWeight: 20
+        # Allow the sample and Prometheus scrapes to complete before evaluation.
+        - pause:
+            duration: 90s
+        - analysis:
+            templates:
+              - templateName: canary-work-errors
+            args:
+              - name: canary-hash
+                valueFrom:
+                  podTemplateHashValue: Latest
