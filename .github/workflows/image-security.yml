@@ -1,0 +1,48 @@
+name: Image security inventory
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image-security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test report validation
+        run: |
+          bash -n scripts/scan-image.sh
+          python3 scripts/test-image-security.py -v
+      - name: Install pinned Trivy
+        env:
+          TRIVY_VERSION: 0.77.0
+          TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL --retry 3 "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$archive" -o "$archive"
+          printf '%s  %s\n' "$TRIVY_SHA256" "$archive" | sha256sum -c
+          mkdir -p trivy-bin
+          tar -xzf "$archive" -C trivy-bin trivy
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+      - name: Build once, produce SBOM and vulnerability report
+        run: bash scripts/scan-image.sh "$RUNNER_TEMP/image-security"
+      - name: Upload validated image reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-security
+          path: |
+            ${{ runner.temp }}/image-security/sbom.cdx.json
+            ${{ runner.temp }}/image-security/vulnerabilities.json
+            ${{ runner.temp }}/image-security/summary.json
+            ${{ runner.temp }}/image-security/trivy-version.txt
+          if-no-files-found: error
+          retention-days: 7
