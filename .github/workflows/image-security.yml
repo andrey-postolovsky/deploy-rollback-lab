@@ -1,4 +1,4 @@
-name: Image security inventory
+name: Image security inventory and policy
 
 on:
   push:
@@ -21,6 +21,7 @@ jobs:
         run: |
           bash -n scripts/scan-image.sh
           python3 scripts/test-image-security.py -v
+          python3 scripts/test-image-policy.py -v
       - name: Install pinned Trivy
         env:
           TRIVY_VERSION: 0.77.0
@@ -46,3 +47,6 @@ jobs:
             ${{ runner.temp }}/image-security/trivy-version.txt
           if-no-files-found: error
           retention-days: 7
+      # Upload the complete, validated report before applying the rejection policy.
+      - name: Enforce critical vulnerability policy
+        run: python3 scripts/check-image-policy.py "$RUNNER_TEMP/image-security" "$(git rev-parse HEAD)"
