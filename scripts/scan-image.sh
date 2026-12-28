@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 ]]; then
-  echo "Usage: $0 <new-output-directory>" >&2
+if [[ $# -lt 1 || $# -gt 2 || ($# -eq 2 && $2 != --keep-archive) ]]; then
+  echo "Usage: $0 <new-output-directory> [--keep-archive]" >&2
   exit 2
 fi
 # Keep the requested output path relative to the caller, not the repo.
@@ -28,3 +28,8 @@ trivy image --timeout 10m --input "$tmp/image.tar" --scanners vuln \
 trivy --version > "$out/trivy-version.txt"
 
 python3 scripts/verify-image-security.py "$tmp/image.tar" "$image_id" "$revision" "$out"
+
+# CI promotion keeps the exact archive only after both reports validate.
+if [[ ${2:-} == --keep-archive ]]; then
+  mv -- "$tmp/image.tar" "$out/image.tar"
+fi

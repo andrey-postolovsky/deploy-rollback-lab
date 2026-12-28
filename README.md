@@ -98,4 +98,4 @@ The app runs as a numeric non-root user with a read-only filesystem, all Linux c
 
 ## DevSecOps experiments
 
-- [Image SBOM, vulnerability inventory and policy](docs/image-security.md): upload both validated reports for one built image, then evaluate an example CI policy; no deployment gate yet.
+- [Image SBOM, vulnerability inventory and policy](docs/image-security.md): upload validated reports, enforce an example CI policy, then smoke-test the exact approved archive on a separate runner.

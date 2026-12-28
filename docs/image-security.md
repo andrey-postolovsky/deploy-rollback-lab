@@ -12,7 +12,9 @@ flowchart LR
     Scan --> Verify
     Verify --> Artifact["Upload full reports and identity summary"]
     Artifact --> Policy["Evaluate critical-only CI policy"]
-    Policy -->|No critical findings| Pass["CI passes this check"]
+    Policy -->|No critical findings| Pass["Upload approved image archive"]
+    Pass --> Promote["Dependent CI job: download and check checksum"]
+    Promote --> Smoke["Load exact image ID and run smoke checks"]
     Policy -->|Critical findings| Block["CI fails; reports retained"]
     Policy -->|Invalid input| Error["CI fails; input error"]
 ```
@@ -22,6 +24,7 @@ With Docker, Python 3 (3.11+), Trivy v0.77.0 and Git installed:
 ```bash
 python3 scripts/test-image-security.py -v
 python3 scripts/test-image-policy.py -v
+python3 scripts/test-approved-image.py -v
 bash scripts/scan-image.sh ./image-security-results
 python3 scripts/check-image-policy.py ./image-security-results "$(git rev-parse HEAD)"
 ```
@@ -53,8 +56,14 @@ In the [December 26 inventory run](https://github.com/andrey-postolovsky/deploy-
 
 A recorded fixed version is a remediation lead, not proof that upgrading is possible or sufficient. Investigate remaining findings and exceptions before establishing production criteria. Deterministic fixtures exercise pass, block and input-error exit codes independently of database updates.
 
-**Scope:** the CI check fails on rejection, but no deployment job or required merge check depends on it yet. This does not scan every image in the rollback drills, certify an image as safe, or gate a deployed artifact. The base image tag and vulnerability database can change, so findings are a snapshot.
+## Promote the scanned archive
+
+In CI, `scan-image.sh <output-directory> --keep-archive` retains the exact tar used for both Trivy scans. The full security reports are still uploaded **before** policy evaluation. Only a successful policy permits uploading the archive and summary as the one-day **approved-image** artifact. GitHub Actions `needs: image-security` prevents the downstream `promote-image` job from running if the scan, report upload, policy or approved-image upload fails.
+
+The downstream runner downloads the artifact from that same workflow run, checks the archive SHA-256 and exact Git revision against the validated summary, loads the image by ID, and starts that image with `--pull=never`. It checks the running container image ID, HTTP health/readiness/version and the running source revision. It never rebuilds or pulls a mutable tag. Five deterministic fixture tests exercise the archive verifier; the live workflow exercises the actual Docker handoff.
+
+**Scope:** this gates an ephemeral Docker smoke deployment on a separate CI runner, not production, Kubernetes, other rollback workflows or required merge checks. The rejected-policy exit is covered by the policy fixtures; the workflow's dependency encodes the skip path. This is not a signature, attestation, or claim that a passing image is secure. The base image tag and vulnerability database can change, so findings are a snapshot.
 
 Interview takeaway: an SBOM tells you what is inside an image; a vulnerability scan finds known issues; a policy decides which findings fail CI. Keeping the original report makes rejected builds diagnosable.
 
-References: [Trivy SBOM](https://trivy.dev/docs/latest/guide/supply-chain/sbom/) · [Trivy image CLI](https://trivy.dev/docs/latest/guide/references/configuration/cli/trivy_image/).
+References: [GitHub job dependencies](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds) · [GitHub workflow artifacts](https://docs.github.com/en/actions/tutorials/store-and-share-data) · [Trivy SBOM](https://trivy.dev/docs/latest/guide/supply-chain/sbom/) · [Trivy image CLI](https://trivy.dev/docs/latest/guide/references/configuration/cli/trivy_image/).
