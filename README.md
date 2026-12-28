@@ -95,3 +95,7 @@ Stop the lab with `docker compose --profile monitoring down`. Add `--volumes` to
 3. If the rollout fails, the script prints the container logs and restores the saved image. On a failed first deploy, it removes the failed container.
 
 The app runs as a numeric non-root user with a read-only filesystem, all Linux capabilities dropped, and `no-new-privileges`. GitHub Actions has read-only repository permissions. Run deployments from the same checkout to share the lock. If the script is killed and `.deploy-lock` remains, confirm that no rollout is active before removing the empty directory.
+
+## DevSecOps experiments
+
+- [Image SBOM, vulnerability inventory and policy](docs/image-security.md): upload validated reports, enforce an example CI policy, then smoke-test the exact approved archive on a separate runner.
