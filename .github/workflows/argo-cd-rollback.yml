@@ -47,6 +47,11 @@ jobs:
             if (( rc != 0 )) && [[ -s $KUBECONFIG ]]; then
               kubectl --request-timeout=8s get pods -A -o wide || true
               kubectl -n argocd --request-timeout=8s get application rollback-gitops -o yaml || true
+              # Keep the control-plane evidence before the disposable cluster is deleted.
+              kubectl -n argocd --request-timeout=8s get events --sort-by=.lastTimestamp || true
+              kubectl -n argocd --request-timeout=8s describe pods -l app.kubernetes.io/name=argocd-redis || true
+              kubectl -n argocd --request-timeout=8s logs statefulset/argocd-application-controller --tail=80 --all-containers=true || true
+              kubectl -n argocd --request-timeout=8s logs deployment/argocd-repo-server --tail=80 --all-containers=true || true
               kubectl -n rollback-gitops --request-timeout=8s get events --sort-by=.lastTimestamp || true
               kubectl -n rollback-gitops --request-timeout=8s logs git-fixture --tail=30 || true
               cat "$lab/forward.log" 2>/dev/null || true
@@ -177,6 +182,8 @@ jobs:
           kubectl -n argocd apply --server-side --force-conflicts \
             -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.4.16/manifests/install.yaml
           kubectl -n argocd wait --for=condition=Established crd/applications.argoproj.io --timeout=90s
+          # Fail at the unavailable dependency rather than at a later Application status wait.
+          kubectl -n argocd rollout status deployment/argocd-redis --timeout=180s
           kubectl -n argocd rollout status deployment/argocd-repo-server --timeout=180s
           kubectl -n argocd rollout status statefulset/argocd-application-controller --timeout=180s
           kubectl -n argocd apply -f - <<'YAML'
