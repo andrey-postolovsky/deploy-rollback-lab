@@ -1,0 +1,51 @@
+name: Terraform ECR validation
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  terraform-ecr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TF_IN_AUTOMATION: "true"
+      CHECKPOINT_DISABLE: "1"
+      AWS_EC2_METADATA_DISABLED: "true"
+    defaults:
+      run:
+        working-directory: infra/aws/ecr
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Terraform
+        env:
+          TF_VERSION: 1.17.3
+          TF_SHA256: c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="terraform_${TF_VERSION}_linux_amd64.zip"
+          curl -fsSL --retry 3 "https://releases.hashicorp.com/terraform/${TF_VERSION}/$archive" -o "$archive"
+          echo "$TF_SHA256  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/terraform-bin"
+          unzip -q "$archive" terraform -d "$RUNNER_TEMP/terraform-bin"
+          "$RUNNER_TEMP/terraform-bin/terraform" version
+          echo "$RUNNER_TEMP/terraform-bin" >> "$GITHUB_PATH"
+
+      - name: Validate configuration and provider lock
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -lockfile=readonly
+          terraform validate
+
+      - name: Test image access policy documents
+        run: |
+          terraform -chdir=modules/image-access init -backend=false
+          terraform -chdir=modules/image-access test -no-color
+
+      - name: Test ECR plans with mocked AWS provider
+        run: terraform test -no-color
