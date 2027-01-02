@@ -42,5 +42,10 @@ jobs:
           terraform init -backend=false -lockfile=readonly
           terraform validate
 
+      - name: Test image access policy documents
+        run: |
+          terraform -chdir=modules/image-access init -backend=false
+          terraform -chdir=modules/image-access test -no-color
+
       - name: Test ECR plans with mocked AWS provider
         run: terraform test -no-color

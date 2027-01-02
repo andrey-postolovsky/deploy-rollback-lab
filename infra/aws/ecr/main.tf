@@ -16,3 +16,8 @@ resource "aws_ecr_repository" "lab" {
     ManagedBy = "Terraform"
   }
 }
+
+module "image_access" {
+  source         = "./modules/image-access"
+  repository_arn = aws_ecr_repository.lab.arn
+}
